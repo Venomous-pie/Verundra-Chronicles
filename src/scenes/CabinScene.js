@@ -1,5 +1,8 @@
 import Phaser from 'phaser';
+import { SoundManager } from '../audio/SoundManager.js';
 import {
+  AMBIENT,
+  CABIN_LAYOUT,
   COLORS,
   DEPTH,
   VIEW_HEIGHT,
@@ -7,14 +10,21 @@ import {
   WORLD_ZOOM
 } from '../config/constants.js';
 import { CutscenePlayer } from '../cutscene/CutscenePlayer.js';
-import { SCENE_1_SCRIPT } from '../cutscene/prologueScript.js';
+import { SCENE_1_SCRIPT, SCENE_2_SCRIPT } from '../cutscene/prologueScript.js';
 import { Actor } from '../entities/Actor.js';
-import { DepthManager } from '../gfx/DepthManager.js';
+import { MonsterBear } from '../entities/MonsterBear.js';
+import { DepthManager, OcclusionFader } from '../gfx/DepthManager.js';
+import { FxController } from '../gfx/FxController.js';
 import { LightingSystem } from '../gfx/LightingSystem.js';
+import { EffectsManager } from '../vfx/EffectsManager.js';
+import { Juice } from '../vfx/Juice.js';
+import { TimeScaleController } from '../vfx/TimeScaleController.js';
 
 /**
  * Scene 1 — A Small Cabin at Night.
  * Pure story cutscene: NO player movement control. Dialogue advances via key press.
+ * Uses Light2D dynamic lighting, cast shadows, overhead beam occlusion, atmosphere particles,
+ * postFX mood grading, letterbox + camera push-ins, and AnimController hooks.
  */
 export class CabinScene extends Phaser.Scene {
   constructor() {
@@ -22,7 +32,6 @@ export class CabinScene extends Phaser.Scene {
   }
 
   create() {
-    // 2x pixel-art camera centered on the 640x360 world
     this.cameras.main.setZoom(WORLD_ZOOM);
     this.cameras.main.centerOn(VIEW_WIDTH / 2, VIEW_HEIGHT / 2);
     this.cameras.main.setBackgroundColor('#070b14');
@@ -30,11 +39,22 @@ export class CabinScene extends Phaser.Scene {
     this.uprightProps = [];
     this.fireFlattened = false;
 
+    this.lighting = new LightingSystem(this, VIEW_WIDTH, VIEW_HEIGHT, {
+      ambient: AMBIENT.NIGHT_CABIN
+    });
+    this.fx = new FxController(this);
+    this.fx.setMood('cabin');
+    this.timeScale = new TimeScaleController(this);
+    this.effects = new EffectsManager(this);
+    this.occlusionFader = new OcclusionFader(0.45);
+
     this.buildNightForestExterior();
     this.buildCabinInterior();
+    this.buildOverheadRafters();
     this.buildCampfireAndStewPot();
     this.buildCharactersAndSceneProps();
     this.setupNightLighting();
+    this.buildAtmosphere();
 
     this.startCutsceneWhenUIReady();
   }
@@ -42,7 +62,7 @@ export class CabinScene extends Phaser.Scene {
   buildNightForestExterior() {
     this.add
       .rectangle(VIEW_WIDTH / 2, VIEW_HEIGHT / 2, VIEW_WIDTH, VIEW_HEIGHT, 0x0b131c)
-      .setDepth(DEPTH.FLOOR - 10);
+      .setDepth(DEPTH.BACKDROP);
 
     const patches = [
       [88, 96, 70, 32],
@@ -70,60 +90,64 @@ export class CabinScene extends Phaser.Scene {
     ];
 
     treePositions.forEach(([tx, ty]) => {
-      const tree = this.add.sprite(tx, ty, 'pine_tree');
+      const tree = this.lighting.litSprite(tx, ty, 'pine_tree');
       DepthManager.prepareUpright(tree);
       this.uprightProps.push(tree);
     });
   }
 
   buildCabinInterior() {
-    // Cabin interior footprint: x = 180..460 (280w), y = 96..264 (168h)
-    const left = 180;
-    const top = 96;
-    const width = 280;
-    const height = 168;
+    const left = CABIN_LAYOUT.INTERIOR_LEFT;
+    const top = CABIN_LAYOUT.INTERIOR_TOP;
+    const width = CABIN_LAYOUT.INTERIOR_WIDTH;
+    const height = CABIN_LAYOUT.INTERIOR_HEIGHT;
 
     this.add
       .rectangle(left + width / 2, top + height / 2 + 6, width + 18, height + 18, 0x04060d, 0.75)
       .setDepth(DEPTH.FLOOR - 2);
 
-    this.add
-      .tileSprite(left, top, width, height, 'cabin_floor_tile')
+    this.lighting
+      .litTileSprite(left, top, width, height, 'cabin_floor_tile')
       .setOrigin(0, 0)
       .setDepth(DEPTH.FLOOR);
 
-    this.add
-      .image(320, 184, 'cabin_rug')
+    this.lighting
+      .litImage(320, 184, 'cabin_rug')
       .setDepth(DEPTH.FLOOR_DECAL);
 
-    // Pale-blue moonlight beam slanting through the back-left window
+    // Pale-blue moonlight beam slanting through the back-left window (additive soft shaft)
     const moonBeam = this.add.graphics().setDepth(DEPTH.FLOOR_DECAL + 2);
     moonBeam.fillStyle(COLORS.MOONLIGHT_BLUE, 0.14);
     moonBeam.fillPoints(
       [
         { x: 214, y: 98 },
         { x: 252, y: 98 },
-        { x: 280, y: 152 },
-        { x: 232, y: 152 }
+        { x: 284, y: 158 },
+        { x: 230, y: 158 }
       ],
       true
     );
+    moonBeam.setBlendMode(Phaser.BlendModes.ADD);
 
-    // Back log wall
-    this.backWall = this.add.sprite(320, 100, 'cabin_wall_back');
+    // Back log wall (vertical 2.5D face)
+    this.backWall = this.lighting.litSprite(320, 100, 'cabin_wall_back');
     DepthManager.prepareUpright(this.backWall);
 
     // Shuttered window
-    this.cabinWindow = this.add.sprite(233, 92, 'cabin_window');
+    this.cabinWindow = this.lighting.litSprite(
+      CABIN_LAYOUT.WINDOW_X,
+      CABIN_LAYOUT.WINDOW_Y,
+      'cabin_window'
+    );
     DepthManager.prepareUpright(this.cabinWindow, 10);
 
     // Side walls
-    const leftWall = this.add
-      .image(left + 4, top - 34, 'cabin_wall_side')
+    const leftWall = this.lighting
+      .litImage(left + 4, top - 34, 'cabin_wall_side')
       .setOrigin(0.5, 0)
       .setDepth(270);
-    const rightWall = this.add
-      .image(left + width - 4, top - 34, 'cabin_wall_side')
+    const rightWall = this.lighting
+      .litImage(left + width - 4, top - 34, 'cabin_wall_side')
       .setOrigin(0.5, 0)
       .setDepth(270);
     this.sideWalls = [leftWall, rightWall];
@@ -136,32 +160,32 @@ export class CabinScene extends Phaser.Scene {
     frontSill.fillStyle(0x3a271a, 1);
     frontSill.fillRect(288, top + height - 3, 64, 7);
 
-    // Background furniture & props
-    const weaponRack = this.add.sprite(392, 106, 'weapon_rack');
+    // Background furniture & props (all lit by Light2D)
+    const weaponRack = this.lighting.litSprite(392, 106, 'weapon_rack');
     DepthManager.prepareUpright(weaponRack);
 
-    const mapTable = this.add.sprite(422, 132, 'wooden_table');
+    const mapTable = this.lighting.litSprite(422, 132, 'wooden_table');
     DepthManager.prepareUpright(mapTable);
 
-    const backCrateA = this.add.sprite(204, 122, 'wood_crate');
+    const backCrateA = this.lighting.litSprite(204, 122, 'wood_crate');
     DepthManager.prepareUpright(backCrateA);
 
-    const backCrateB = this.add.sprite(226, 118, 'wood_crate');
+    const backCrateB = this.lighting.litSprite(226, 118, 'wood_crate');
     DepthManager.prepareUpright(backCrateB);
 
     // Wooden cot on the left side of the campfire
-    this.cot = this.add.sprite(256, 190, 'wooden_cot');
-    DepthManager.prepareUpright(this.cot, -6);
+    this.cot = this.lighting.litSprite(CABIN_LAYOUT.COT_X, CABIN_LAYOUT.COT_Y, 'wooden_cot');
+    DepthManager.prepareUpright(this.cot, { sortOffset: -6 });
 
     // Wooden stool on the right side of the campfire where the Dark Elf sits
-    this.stool = this.add.sprite(376, 184, 'wood_stool');
-    DepthManager.prepareUpright(this.stool, -5);
+    this.stool = this.lighting.litSprite(CABIN_LAYOUT.STOOL_X, CABIN_LAYOUT.STOOL_Y, 'wood_stool');
+    DepthManager.prepareUpright(this.stool, { sortOffset: -5 });
 
-    // Foreground corner crates (higher Y -> automatically Y-sort in front)
-    const foreCrateLeft = this.add.sprite(204, 248, 'wood_crate');
+    // Foreground corner crates
+    const foreCrateLeft = this.lighting.litSprite(204, 248, 'wood_crate');
     DepthManager.prepareUpright(foreCrateLeft);
 
-    const foreCrateRight = this.add.sprite(436, 246, 'wood_crate');
+    const foreCrateRight = this.lighting.litSprite(436, 246, 'wood_crate');
     DepthManager.prepareUpright(foreCrateRight);
 
     this.uprightProps.push(
@@ -176,11 +200,24 @@ export class CabinScene extends Phaser.Scene {
     );
   }
 
-  buildCampfireAndStewPot() {
-    this.campfireX = 320;
-    this.campfireY = 182;
+  buildOverheadRafters() {
+    // Exposed crossing ceiling beams at DEPTH.OVERHEAD (fades via OcclusionFader when actors are behind)
+    const beamLeft = CABIN_LAYOUT.INTERIOR_LEFT;
+    const beamWidth = CABIN_LAYOUT.INTERIOR_WIDTH;
 
-    this.campfireBase = this.add.sprite(this.campfireX, this.campfireY, 'campfire_base');
+    [138, 222].forEach((beamY) => {
+      const beam = this.add
+        .rectangle(beamLeft + beamWidth / 2, beamY, beamWidth, 6, 0x1e130c, 0.72)
+        .setDepth(DEPTH.OVERHEAD);
+      this.occlusionFader.addOccluder(beam, beamY + 10, 0.72);
+    });
+  }
+
+  buildCampfireAndStewPot() {
+    this.campfireX = CABIN_LAYOUT.CAMPFIRE_X;
+    this.campfireY = CABIN_LAYOUT.CAMPFIRE_Y;
+
+    this.campfireBase = this.lighting.litSprite(this.campfireX, this.campfireY, 'campfire_base');
     DepthManager.prepareUpright(this.campfireBase);
 
     this.campfireFlame = this.add.sprite(
@@ -190,8 +227,17 @@ export class CabinScene extends Phaser.Scene {
     );
     DepthManager.prepareUpright(this.campfireFlame, 2);
 
+    // Additive warm fire halo at DEPTH.LIGHT_GLOW
+    this.fireHalo = this.add
+      .image(this.campfireX, this.campfireY - 8, 'soft_light_mask')
+      .setScale(0.65)
+      .setTint(COLORS.FIRE_WARM)
+      .setAlpha(0.24)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(DEPTH.LIGHT_GLOW);
+
     // Simmering stew pot right beside the hearth stones
-    this.stewPot = this.add.sprite(this.campfireX + 20, this.campfireY + 3, 'stew_pot');
+    this.stewPot = this.lighting.litSprite(this.campfireX + 20, this.campfireY + 3, 'stew_pot');
     DepthManager.prepareUpright(this.stewPot);
 
     this.flameToggle = false;
@@ -205,15 +251,16 @@ export class CabinScene extends Phaser.Scene {
           this.flameToggle ? 'campfire_flame_2' : 'campfire_flame_1'
         );
         if (this.fireFlattened) {
-          // Campfire stays flattened sideways as something monstrous breathes outside
           this.campfireFlame.setAngle(44);
           this.campfireFlame.setScale(1.32, 0.36 + Math.random() * 0.1);
+          this.fireHalo.setScale(0.42);
         } else {
           this.campfireFlame.setAngle(0);
           this.campfireFlame.setScale(
             0.94 + Math.random() * 0.14,
             0.92 + Math.random() * 0.18
           );
+          this.fireHalo.setScale(0.62 + Math.random() * 0.08);
         }
       }
     });
@@ -221,107 +268,110 @@ export class CabinScene extends Phaser.Scene {
     this.time.addEvent({
       delay: 260,
       loop: true,
-      callback: () => this.spawnFireEmber()
+      callback: () => this.spawnFireEmber(1)
     });
   }
 
   spawnFireEmber(burstCount = 1) {
-    for (let i = 0; i < burstCount; i += 1) {
-      const startX = this.campfireX + Phaser.Math.Between(-6, 6);
-      const startY = this.campfireY - 12;
-      const ember = this.add
-        .image(startX, startY, 'spark_particle')
-        .setScale(burstCount > 1 ? 0.65 : 0.48)
-        .setTint(Math.random() > 0.35 ? COLORS.FIRE_WARM : COLORS.FIRE_CORE)
-        .setDepth(this.campfireY + 15);
-
-      const driftX = this.fireFlattened
-        ? Phaser.Math.Between(18, 36)
-        : Phaser.Math.Between(-12, 12);
-
-      this.tweens.add({
-        targets: ember,
-        x: startX + driftX,
-        y: startY - Phaser.Math.Between(18, 38),
-        alpha: 0,
-        duration: Phaser.Math.Between(650, 1150),
-        ease: 'Sine.easeOut',
-        onComplete: () => ember.destroy()
-      });
-    }
+    const windX = this.fireFlattened ? 26 : 0;
+    Juice.emberBurst(this, this.campfireX, this.campfireY, burstCount, windX);
   }
 
   buildCharactersAndSceneProps() {
-    // Jaden lies on the cot under a rough blanket
     this.jaden = new Actor(this, 256, 186, 'jaden_sleeping', {
+      entityKey: 'jaden',
       shadowScale: 1.15
     });
+    this.jaden.playAnim('lying_idle', { fallbackTexture: 'jaden_sleeping' });
 
-    // Dark Elf sits on the stool with a book open on her knee
     this.seris = new Actor(this, 376, 182, 'seris_reading', {
+      entityKey: 'seris',
       shadowScale: 0.9
     });
+    this.seris.playAnim('seated_readIdle', { fallbackTexture: 'seris_reading' });
 
-    // Dynamic cutscene props (hidden until their exact moment in the script)
-    this.fireStick = this.add
-      .image(358, 176, 'fire_stick')
+    this.occlusionFader.addActor(this.jaden);
+    this.occlusionFader.addActor(this.seris);
+
+    this.fireStick = this.lighting
+      .litImage(358, 176, 'fire_stick')
       .setOrigin(1, 0.5)
       .setDepth(188)
       .setVisible(false);
 
-    this.offeredBowl = this.add
-      .sprite(340, 177, 'wooden_bowl')
+    this.offeredBowl = this.lighting
+      .litSprite(340, 177, 'wooden_bowl')
       .setDepth(192)
       .setVisible(false);
 
-    this.floorBook = this.add
-      .image(366, 186, 'closed_book')
+    this.floorBook = this.lighting
+      .litImage(366, 186, 'closed_book')
       .setDepth(181)
       .setVisible(false);
   }
 
   setupNightLighting() {
-    this.lighting = new LightingSystem(this, VIEW_WIDTH, VIEW_HEIGHT);
-
-    // Main warm campfire light inside the cabin
+    // Main warm campfire Light2D inside the cabin (radius ~230, intensity 2.2, noisy flicker)
     this.fireLight = this.lighting.addLight({
       x: this.campfireX,
       y: this.campfireY - 8,
-      radius: 144,
-      intensity: 1.0,
-      tint: '255, 138, 52',
+      radius: 230,
+      intensity: 2.2,
+      color: COLORS.FIRE_WARM,
+      tint: '255, 140, 59',
       tintAlpha: 0.22,
       flicker: 6
     });
 
-    // Subtle personal lights around Jaden and the Dark Elf
-    this.jadenLight = this.lighting.addLight({
-      target: this.jaden.sprite,
-      offsetY: -12,
-      radius: 48,
-      intensity: 0.65,
-      tint: '255, 195, 135',
-      tintAlpha: 0.06
-    });
-
-    this.serisLight = this.lighting.addLight({
-      target: this.seris.sprite,
-      offsetY: -15,
-      radius: 54,
-      intensity: 0.72,
-      tint: '165, 195, 255',
-      tintAlpha: 0.07
-    });
-
-    // Cold moonlight at the cabin window
+    // Cool moonlight from the back-left window
     this.windowLight = this.lighting.addLight({
       x: 236,
       y: 110,
-      radius: 64,
-      intensity: 0.52,
+      radius: 120,
+      intensity: 0.9,
+      color: COLORS.MOONLIGHT_BLUE,
       tint: '110, 156, 235',
       tintAlpha: 0.14
     });
+
+    // Dedicated pulse light for earFirelightGlint (intensity 0 until triggered)
+    this.earGlintLight = this.lighting.addLight({
+      target: this.seris.sprite,
+      offsetY: -18,
+      radius: 64,
+      intensity: 0,
+      color: 0xffb96e,
+      tint: '255, 185, 110',
+      tintAlpha: 0
+    });
+  }
+
+  buildAtmosphere() {
+    // Dust motes drifting through the window moonbeam
+    this.add.particles(245, 125, 'spark_particle', {
+      x: { min: -16, max: 24 },
+      y: { min: -18, max: 22 },
+      speedX: { min: -4, max: 6 },
+      speedY: { min: -5, max: 4 },
+      scale: { start: 0.35, end: 0.1 },
+      alpha: { start: 0.45, end: 0 },
+      tint: COLORS.MOONLIGHT_BLUE,
+      lifespan: { min: 1800, max: 3200 },
+      frequency: 420,
+      blendMode: 'ADD'
+    }).setDepth(DEPTH.OVERHEAD + 5);
+
+    // Gentle steam rising from the stew pot
+    this.add.particles(this.stewPot.x, this.stewPot.y - 10, 'spark_particle', {
+      x: { min: -3, max: 3 },
+      speedX: { min: -3, max: 3 },
+      speedY: { min: -14, max: -8 },
+      scale: { start: 0.45, end: 0.9 },
+      alpha: { start: 0.28, end: 0 },
+      tint: 0xd7d5d2,
+      lifespan: { min: 900, max: 1500 },
+      frequency: 360
+    }).setDepth(DEPTH.OVERHEAD + 2);
   }
 
   startCutsceneWhenUIReady() {
@@ -333,8 +383,20 @@ export class CabinScene extends Phaser.Scene {
     }
   }
 
+  resetCameraView(duration = 600) {
+    const cam = this.cameras.main;
+    this.tweens.add({
+      targets: cam,
+      zoom: WORLD_ZOOM,
+      duration,
+      ease: 'Sine.easeInOut'
+    });
+    cam.pan(VIEW_WIDTH / 2, VIEW_HEIGHT / 2, duration, 'Sine.easeInOut');
+  }
+
   async runScene1Cutscene(uiScene) {
     uiScene.fadeFromBlack(1000);
+    uiScene.setLetterbox(true, 550);
 
     const player = new CutscenePlayer(this, uiScene, {
       onActorSpeak: (actorKey) => {
@@ -345,21 +407,28 @@ export class CabinScene extends Phaser.Scene {
       },
 
       firePop: () => {
+        SoundManager.playFirePop();
         this.spawnFireEmber(7);
+        const prevRadius = this.fireLight.radius;
+        const prevIntensity = this.fireLight.intensity;
         this.tweens.add({
           targets: this.fireLight,
-          radius: 154,
-          duration: 130,
+          radius: prevRadius * 1.12,
+          intensity: prevIntensity * 1.3,
+          duration: 120,
           yoyo: true
         });
+        Juice.squashStretch(this, this.campfireFlame, { x: 1.15, y: 1.25, ms: 90 });
       },
 
       turnPage: () => {
-        // Subtle page-turn motion without looking up
+        SoundManager.playPageTurn();
+        this.seris.playAnim('seated_turnPage', { fallbackTexture: 'seris_reading' });
         this.seris.nudge(-1, 80);
       },
 
       jadenCough: () => {
+        this.jaden.playAnim('lying_cough', { fallbackTexture: 'jaden_sleeping' });
         this.tweens.add({
           targets: this.jaden.sprite,
           x: this.jaden.x + 1.5,
@@ -370,7 +439,7 @@ export class CabinScene extends Phaser.Scene {
       },
 
       jadenPatPockets: () => {
-        // Rapid small patting motions while lying on the cot
+        this.jaden.playAnim('lying_patPockets', { fallbackTexture: 'jaden_sleeping' });
         this.tweens.add({
           targets: this.jaden.sprite,
           y: this.jaden.y - 1.5,
@@ -381,7 +450,7 @@ export class CabinScene extends Phaser.Scene {
       },
 
       jadenStruggleSitUp: () => {
-        // Halfway up -> whole body locks -> grits teeth and finishes sitting up
+        this.jaden.playAnim('struggleSitUp', { fallbackTexture: 'jaden_sleeping' });
         const baseY = this.jaden.y;
         this.tweens.add({
           targets: this.jaden.sprite,
@@ -390,7 +459,6 @@ export class CabinScene extends Phaser.Scene {
           duration: 240,
           ease: 'Quad.easeOut',
           onComplete: () => {
-            // Body locks mid-motion (tight shudder)
             this.tweens.add({
               targets: this.jaden.sprite,
               x: this.jaden.x + 1,
@@ -398,9 +466,8 @@ export class CabinScene extends Phaser.Scene {
               yoyo: true,
               repeat: 6,
               onComplete: () => {
-                // Finishes sitting up on the cot
                 this.jaden.setPosition(262, 189);
-                this.jaden.setTexture('jaden_sitting');
+                this.jaden.playAnim('sitting_idle', { fallbackTexture: 'jaden_sitting' });
                 this.jaden.shadow.setScale(0.95);
               }
             });
@@ -409,6 +476,14 @@ export class CabinScene extends Phaser.Scene {
       },
 
       stareAtFire: () => {
+        this.jaden.playAnim('sitting_stareFire', { fallbackTexture: 'jaden_sitting' });
+        // Slow dialogue push-in (2.0 -> 2.08)
+        this.tweens.add({
+          targets: this.cameras.main,
+          zoom: WORLD_ZOOM + 0.08,
+          duration: 1400,
+          ease: 'Sine.easeInOut'
+        });
         this.tweens.add({
           targets: this.fireLight,
           tintAlpha: 0.27,
@@ -418,23 +493,32 @@ export class CabinScene extends Phaser.Scene {
       },
 
       closeBookOnFinger: () => {
-        this.seris.setTexture('seris_book_closed');
+        this.resetCameraView(500);
+        this.seris.playAnim('seated_bookCloseOnFinger', { fallbackTexture: 'seris_book_closed' });
         this.seris.nudge(-1, 70);
       },
 
       earFirelightGlint: () => {
-        // Warm firelight pulse catching her pointed ears
-        this.serisLight.tint = '255, 185, 110';
+        this.seris.playAnim('seated_lookUp', { fallbackTexture: 'seris_book_closed' });
+        this.cameras.main.pan(this.seris.x - 16, this.seris.y - 12, 480, 'Sine.easeOut');
         this.tweens.add({
-          targets: this.serisLight,
-          tintAlpha: 0.2,
-          radius: 64,
+          targets: this.cameras.main,
+          zoom: WORLD_ZOOM + 0.12,
+          duration: 480,
+          ease: 'Sine.easeOut'
+        });
+        this.tweens.add({
+          targets: this.earGlintLight,
+          intensity: 1.4,
+          tintAlpha: 0.22,
           duration: 420,
           yoyo: true
         });
       },
 
       pokeFireWithStick: () => {
+        this.resetCameraView(450);
+        this.seris.playAnim('seated_pokeFire', { fallbackTexture: 'seris_book_closed' });
         this.fireStick.setPosition(364, 174).setAngle(-12).setVisible(true);
         this.tweens.add({
           targets: this.fireStick,
@@ -453,7 +537,7 @@ export class CabinScene extends Phaser.Scene {
       },
 
       ladleAndHoldOutStew: () => {
-        // Ladle from stew pot and lean/step slightly forward holding out the wooden bowl
+        this.seris.playAnim('seated_ladle', { fallbackTexture: 'seris_book_closed' });
         this.offeredBowl.setPosition(this.stewPot.x, this.stewPot.y - 8).setVisible(true);
         this.tweens.add({
           targets: this.offeredBowl,
@@ -466,7 +550,7 @@ export class CabinScene extends Phaser.Scene {
       },
 
       jadenTakeAndEatStew: () => {
-        // Bowl moves into Jaden's hands; hesitates, one bite, then faster bites
+        this.jaden.playAnim('sitting_takeBowl', { fallbackTexture: 'jaden_sitting' });
         this.tweens.add({
           targets: this.offeredBowl,
           x: this.jaden.x + 8,
@@ -474,12 +558,9 @@ export class CabinScene extends Phaser.Scene {
           duration: 220,
           onComplete: () => {
             this.offeredBowl.setVisible(false);
-            this.jaden.setTexture('jaden_eating');
-
-            // Hesitates... one spoonful...
+            this.jaden.playAnim('sitting_eat', { fallbackTexture: 'jaden_eating' });
             this.time.delayedCall(320, () => {
               this.jaden.nudge(1.2, 110);
-              // ...then another, faster
               this.time.delayedCall(320, () => {
                 this.tweens.add({
                   targets: this.jaden.sprite,
@@ -495,6 +576,7 @@ export class CabinScene extends Phaser.Scene {
       },
 
       glanceUniform: () => {
+        this.seris.playAnim('seated_glanceDown', { fallbackTexture: 'seris_book_closed' });
         this.tweens.add({
           targets: this.seris.sprite,
           scaleY: 0.97,
@@ -504,46 +586,62 @@ export class CabinScene extends Phaser.Scene {
       },
 
       setBookOnFloor: () => {
-        // She sets the book down on the floor beside her stool and her tone shifts
-        this.seris.setTexture('seris_seated_empty');
+        this.seris.playAnim('seated_setBookDown', { fallbackTexture: 'seris_seated_empty' });
         this.floorBook.setPosition(367, 185).setVisible(true);
+        this.fx.setMood('tension');
         this.tweens.add({
           targets: this.fireLight,
-          radius: 128,
+          radius: 195,
+          intensity: 1.9,
           tintAlpha: 0.18,
           duration: 500
         });
       },
 
       spoonStops: () => {
+        this.jaden.playAnim('sitting_spoonStop', { fallbackTexture: 'jaden_eating' });
+        this.jaden.anim.freezeOnFrame(0);
         if (this.jaden.breatheTween) {
           this.jaden.breatheTween.pause();
         }
+        // Subtle 1px tremor
+        this.tweens.add({
+          targets: this.jaden.sprite,
+          x: this.jaden.x + 0.8,
+          duration: 45,
+          yoyo: true,
+          repeat: 3
+        });
       },
 
       growlAndSnapToFeet: () => {
-        // Low wet growl outside: subtle rumble, campfire flattens, she's on her feet instantly
-        this.cameras.main.shake(360, 0.0025);
+        SoundManager.playGrowl();
+        Juice.shake(this.cameras.main, 'rumble');
+        this.fx.setMood('tension');
         this.fireFlattened = true;
         this.tweens.add({
           targets: this.fireLight,
-          radius: 92,
+          radius: 138,
+          intensity: 1.35,
           x: this.campfireX + 10,
           duration: 140
         });
 
-        // On her feet before he sees her move, one hand already on her sword
-        this.seris.setTexture('seris_standing');
+        this.seris.playAnim('snapToFeet', { fallbackTexture: 'seris_standing' });
         this.seris.setPosition(352, 178);
+        Juice.dustPuff(this, 352, 178, 4);
       },
 
       wallExplodeCliffhanger: () => {
-        // Impact flash & heavy shake right on "[The wall explodes.]" (bridges directly into Step 2)
-        this.cameras.main.shake(520, 0.012);
+        SoundManager.playExplosion();
+        Juice.hitStop(this.timeScale, 100);
+        Juice.shake(this.cameras.main, 'blast');
+        Juice.zoomPunch(this, this.cameras.main, 0.18, 280);
+        this.fx.pulse('blast', 1.2);
         uiScene.flashScreen(0xffa860, 0.72, 340);
         this.spawnFireEmber(16);
+        Juice.debrisBurst(this, 320, 86, 18);
 
-        // Fracture crack across the north cabin wall
         const crack = this.add.graphics().setDepth(this.backWall.depth + 2);
         crack.lineStyle(2, 0xd91e36, 0.95);
         crack.beginPath();
@@ -556,17 +654,87 @@ export class CabinScene extends Phaser.Scene {
     });
 
     await player.play(SCENE_1_SCRIPT);
+    if (player.aborted) return;
 
-    if (!player.aborted) {
-      uiScene.showStep1Complete(() => {
-        this.scene.restart();
-      });
-    }
+    // Chain directly into Scene 2: Monster Bear Wall Smash
+    uiScene.setChapterTag('PROLOGUE  |  SCENE 2: THE WALL EXPLODES');
+    const scene2Player = new CutscenePlayer(this, uiScene, {
+      bearWallSmash: async () => {
+        SoundManager.playExplosion();
+        Juice.shake(this.cameras.main, 'blast');
+        Juice.zoomPunch(this, this.cameras.main, 0.25, 320);
+        uiScene.flashScreen(0xffffff, 0.85, 160);
+        this.fx.pulse('blast', 1.4);
+
+        if (this.backWall) this.backWall.setAlpha(0.35);
+        Juice.debrisBurst(this, 320, 96, 32);
+        Juice.dustPuff(this, 320, 108, 12);
+
+        this.bear = new MonsterBear(this, 320, 78, this.lighting, this.effects);
+        this.bear.whipChains(1.8);
+
+        await new Promise((resolve) => {
+          this.tweens.add({
+            targets: this.bear.body,
+            y: 152,
+            duration: 380,
+            ease: 'Quad.easeOut',
+            onUpdate: () => this.bear.syncParts(this.time.now, 16),
+            onComplete: resolve
+          });
+        });
+
+        // Snuff the campfire -> bear halo becomes the dominant red light
+        if (this.campfireFlame) this.tweens.add({ targets: this.campfireFlame, alpha: 0, duration: 240 });
+        if (this.fireHalo) this.tweens.add({ targets: this.fireHalo, alpha: 0, duration: 240 });
+        if (this.fireLight) this.tweens.add({ targets: this.fireLight, intensity: 0, tintAlpha: 0, duration: 260 });
+      },
+
+      bearHurlsOut: () => {
+        if (this.bear) this.bear.whipChains(2.0);
+        Juice.shake(this.cameras.main, 'thud');
+        Juice.afterimage(this, this.jaden.sprite, { count: 5, ms: 30, tint: 0xe2cba8 });
+        Juice.afterimage(this, this.seris.sprite, { count: 5, ms: 30, tint: 0x9fb4eb });
+
+        this.tweens.add({
+          targets: this.jaden.sprite,
+          x: this.jaden.x - 160,
+          y: this.jaden.y + 95,
+          angle: -35,
+          duration: 460,
+          ease: 'Quad.easeIn'
+        });
+        this.tweens.add({
+          targets: this.seris.sprite,
+          x: this.seris.x + 150,
+          y: this.seris.y + 90,
+          angle: 28,
+          duration: 460,
+          ease: 'Quad.easeIn'
+        });
+      }
+    });
+
+    await scene2Player.play(SCENE_2_SCRIPT);
+    if (scene2Player.aborted) return;
+
+    uiScene.fadeToBlack(450);
+    await new Promise((resolve) => this.time.delayedCall(480, resolve));
+    this.scene.start('ForestScene');
   }
 
   update(time, delta) {
     if (this.lighting) {
       this.lighting.update(time, delta);
+    }
+    if (this.occlusionFader) {
+      this.occlusionFader.update(delta);
+    }
+    if (this.jaden) {
+      this.jaden.updateShadow(this.campfireX, this.campfireY - 8, this.fireLight?.radius ?? 230);
+    }
+    if (this.seris) {
+      this.seris.updateShadow(this.campfireX, this.campfireY - 8, this.fireLight?.radius ?? 230);
     }
   }
 }

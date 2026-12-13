@@ -1,0 +1,33 @@
+{
+  "name": "verundra-chronicles-master-palette",
+  "maxColors": 64,
+  "ramps": {
+    "seris_skin": ["#4a2f2a", "#654239", "#8f5e4a", "#976f52", "#b07d5c"],
+    "seris_hair": ["#716465", "#8d8884", "#ae9f91", "#ccc5b8", "#d7d5d2"],
+    "coat_black": ["#201b1f", "#282329", "#383235", "#47393d", "#5a4a4f"],
+    "gold_trim": ["#7a5a1f", "#a8802a", "#cc985c", "#d4a83a", "#e8c37c", "#f3e3a0"],
+    "steel_armor": ["#3c3634", "#6a5c5d", "#94928f", "#bbb8af"],
+    "anchor_gold": ["#a86a40", "#dec693", "#eedda9", "#f8f3db"],
+    "lightning_cyan": ["#1b6a86", "#2fb8d6", "#5ceeff", "#c9faff", "#ffffff"],
+    "bear_hide": ["#0e0b10", "#1b171c", "#2a2229", "#d91e36", "#b8142c"],
+    "fire": ["#7a2a12", "#e04819", "#ff8c3b", "#ffd36a", "#fff0a8"],
+    "night_world": ["#050713", "#0b131c", "#101d26", "#6f9ceb", "#9fb4eb"],
+    "jaden": ["#2a2321", "#4a3b34", "#b8967c", "#d8cfc0", "#e2cba8"],
+    "wood_cabin": ["#21150e", "#3a271a", "#523825", "#6e4c34", "#8a6345"]
+  },
+  "colors": [
+    "#4a2f2a", "#654239", "#8f5e4a", "#976f52", "#b07d5c",
+    "#716465", "#8d8884", "#ae9f91", "#ccc5b8", "#d7d5d2",
+    "#201b1f", "#282329", "#383235", "#47393d", "#5a4a4f",
+    "#7a5a1f", "#a8802a", "#cc985c", "#d4a83a", "#e8c37c", "#f3e3a0",
+    "#3c3634", "#6a5c5d", "#94928f", "#bbb8af",
+    "#a86a40", "#dec693", "#eedda9", "#f8f3db",
+    "#1b6a86", "#2fb8d6", "#5ceeff", "#c9faff", "#ffffff",
+    "#0e0b10", "#1b171c", "#2a2229", "#d91e36", "#b8142c",
+    "#7a2a12", "#e04819", "#ff8c3b", "#ffd36a", "#fff0a8",
+    "#050713", "#0b131c", "#101d26", "#6f9ceb", "#9fb4eb",
+    "#2a2321", "#4a3b34", "#b8967c", "#d8cfc0", "#e2cba8",
+    "#21150e", "#3a271a", "#523825", "#6e4c34", "#8a6345"
+  ]
+}
+

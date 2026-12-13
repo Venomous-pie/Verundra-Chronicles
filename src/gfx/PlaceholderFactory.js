@@ -259,9 +259,7 @@ export class PlaceholderFactory {
 
   static makePortraitJaden(scene) {
     const g = this.makeGraphics(scene);
-    g.fillStyle(0x181c2b, 1);
-    g.fillRect(0, 0, 64, 64);
-    // Modern jacket & inner tee shoulders
+    // Modern jacket & inner tee shoulders (transparent background)
     g.fillStyle(0x3f5166, 1);
     g.fillRect(12, 44, 40, 20);
     g.fillStyle(0xd8cfc0, 1);
@@ -279,8 +277,6 @@ export class PlaceholderFactory {
     g.fillStyle(0x1f1c24, 1);
     g.fillRect(24, 24, 4, 5);
     g.fillRect(36, 24, 4, 5);
-    g.lineStyle(2, 0x56617d, 1);
-    g.strokeRect(1, 1, 62, 62);
     g.generateTexture('portrait_jaden', 64, 64);
     g.destroy();
   }

@@ -7,14 +7,24 @@ export const VIEW_WIDTH = SCREEN_WIDTH / WORLD_ZOOM;   // 640
 export const VIEW_HEIGHT = SCREEN_HEIGHT / WORLD_ZOOM; // 360
 
 export const DEPTH = {
+  BACKDROP: -1100,
   FLOOR: -1000,
   FLOOR_DECAL: -900,
   SHADOW: -800,
-  // Dynamic 2.5D objects use their world base Y (roughly 0..600)
+  // Dynamic 2.5D objects use their world base Y (roughly 0..1200)
+  OVERHEAD: 2000,
   OVERHEAD_VFX: 2000,
+  VFX: 2500,
   LIGHT_GLOW: 4500,
+  POST_CINEMATIC: 5000,
   DARKNESS_OVERLAY: 5000,
   LIGHTNING_FLASH: 5100
+};
+
+export const AMBIENT = {
+  NIGHT_CABIN: 0x1a2240,
+  NIGHT_FOREST: 0x141c36,
+  DAWN: 0xf2b873
 };
 
 export const COLORS = {
@@ -26,13 +36,30 @@ export const COLORS = {
   FIRE_EMBER: 0xe04819,
   JADEN_TUNIC: 0xd8cfc0,
   JADEN_HAIR: 0x2a2321,
-  SERIS_SKIN: 0x7b748f,
-  SERIS_HAIR: 0xe8e6f2,
-  SERIS_UNIFORM: 0x1a233b,
-  SERIS_TRIM: 0xc5cee0,
+  SERIS_SKIN: 0x8f5e4a,
+  SERIS_HAIR: 0xd7d5d2,
+  SERIS_UNIFORM: 0x201b1f,
+  SERIS_TRIM: 0xd4a83a,
+  SERIS_STEEL: 0x94928f,
+  SERIS_EYES: 0xd91e36,
   LIGHTNING_CYAN: 0x5ceeff,
-  ANCHOR_GOLD: 0xffd24c,
+  ANCHOR_GOLD: 0xdec693,
   BEAR_HIDE: 0x1b171c,
   BEAR_RED_HIGHLIGHT: 0xd91e36,
   BEAR_HALO: 0xb8142c
+};
+
+export const CABIN_LAYOUT = {
+  INTERIOR_LEFT: 180,
+  INTERIOR_TOP: 96,
+  INTERIOR_WIDTH: 280,
+  INTERIOR_HEIGHT: 168,
+  CAMPFIRE_X: 320,
+  CAMPFIRE_Y: 182,
+  COT_X: 256,
+  COT_Y: 190,
+  STOOL_X: 376,
+  STOOL_Y: 184,
+  WINDOW_X: 233,
+  WINDOW_Y: 92
 };

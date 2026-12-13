@@ -1,67 +1,118 @@
-import { COLORS, DEPTH } from '../config/constants.js';
+import Phaser from 'phaser';
+import { AMBIENT, COLORS, DEPTH } from '../config/constants.js';
+
+const MAX_LIGHT2D_LIGHTS = 10;
+
+function parseRgbOrColor(color, tintStr) {
+  if (typeof color === 'number') return color;
+  if (typeof tintStr === 'string') {
+    const parts = tintStr.split(',').map((n) => Math.max(0, Math.min(255, Number(n.trim()) || 0)));
+    if (parts.length === 3) {
+      return Phaser.Display.Color.GetColor(parts[0], parts[1], parts[2]);
+    }
+  }
+  return 0xffb870;
+}
 
 /**
- * Night Darkness & Dynamic Lighting Overlay.
- * Uses a fast world-space HTML5 CanvasTexture so light cutouts (campfire, characters,
- * moonlight, lightning flashes) stay pixel-locked during camera zooms and shakes,
- * and can smoothly fade into dawn at the end of Scene 4.
+ * 2.5D Dynamic Lighting System.
+ * - WebGL: uses Phaser Light2D so sprites, walls, and floors are genuinely shaded.
+ * - Canvas fallback: uses the CanvasTexture darkness cutout overlay.
+ * Preserves the exact public API: addLight, removeLight, flashLightning, transitionToDawn, update.
  */
 export class LightingSystem {
-  constructor(scene, worldWidth, worldHeight) {
+  constructor(scene, worldWidth, worldHeight, options = {}) {
     this.scene = scene;
     this.worldWidth = worldWidth;
     this.worldHeight = worldHeight;
-    this.textureKey = `lighting_canvas_${scene.sys.settings.key}`;
+    this.isWebGL = scene.renderer.type === Phaser.WEBGL && options.forceCanvas !== true;
+    this.lights = [];
+    this.ambientColor = options.ambient ?? AMBIENT.NIGHT_CABIN;
+    this.baseAmbientColor = this.ambientColor;
+    this.dawnProgress = 0;
+    this.flashBoost = 0;
+    this.flashColor = '150, 235, 255';
+    this.skyFlashLight = null;
 
-    if (scene.textures.exists(this.textureKey)) {
-      scene.textures.remove(this.textureKey);
+    if (this.isWebGL) {
+      scene.lights.enable().setAmbientColor(this.ambientColor);
+      // Sky flash light pooled for lightning strikes
+      this.skyFlashLight = scene.lights.addLight(worldWidth / 2, worldHeight / 2, 600, 0x96ebff, 0);
+    } else {
+      this.initCanvasFallback();
     }
 
-    this.canvasTex = scene.textures.createCanvas(this.textureKey, worldWidth, worldHeight);
-    this.overlayImage = scene.add
+    scene.events.once('shutdown', () => this.destroy());
+  }
+
+  static setLit(gameObject, enabled = true) {
+    if (!gameObject || !gameObject.setPipeline) return gameObject;
+    if (gameObject.scene?.renderer?.type === Phaser.WEBGL) {
+      if (enabled) gameObject.setPipeline('Light2D');
+      else gameObject.resetPipeline();
+    }
+    return gameObject;
+  }
+
+  litSprite(x, y, key, frame) {
+    const obj = this.scene.add.sprite(x, y, key, frame);
+    return LightingSystem.setLit(obj, this.isWebGL);
+  }
+
+  litImage(x, y, key, frame) {
+    const obj = this.scene.add.image(x, y, key, frame);
+    return LightingSystem.setLit(obj, this.isWebGL);
+  }
+
+  litTileSprite(x, y, w, h, key, frame) {
+    const obj = this.scene.add.tileSprite(x, y, w, h, key, frame);
+    return LightingSystem.setLit(obj, this.isWebGL);
+  }
+
+  initCanvasFallback() {
+    this.textureKey = `lighting_canvas_${this.scene.sys.settings.key}`;
+    if (this.scene.textures.exists(this.textureKey)) {
+      this.scene.textures.remove(this.textureKey);
+    }
+    this.canvasTex = this.scene.textures.createCanvas(this.textureKey, this.worldWidth, this.worldHeight);
+    this.overlayImage = this.scene.add
       .image(0, 0, this.textureKey)
       .setOrigin(0, 0)
       .setDepth(DEPTH.DARKNESS_OVERLAY);
 
     this.baseAlpha = COLORS.NIGHT_ALPHA;
-    this.dawnProgress = 0; // 0 = night, 1 = golden dawn
-    this.flashBoost = 0;   // 0..1 temporary lightning illumination
-    this.flashColor = '150, 235, 255';
-
-    this.lights = [];
-    this.maskSource = scene.textures.get('soft_light_mask').getSourceImage();
-
-    scene.events.once('shutdown', () => this.destroy());
+    this.maskSource = this.scene.textures.get('soft_light_mask').getSourceImage();
   }
 
-  /**
-   * Registers a dynamic light source.
-   * @param {Object} config
-   * @param {number} config.x - World X (ignored if target is set)
-   * @param {number} config.y - World Y (ignored if target is set)
-   * @param {Phaser.GameObjects.GameObject} [config.target] - Optional object to follow
-   * @param {number} [config.offsetY=0] - Y offset when following target
-   * @param {number} config.radius - Cutout radius in world pixels
-   * @param {number} [config.intensity=1] - Cutout strength (0..1)
-   * @param {string} [config.tint=null] - Optional 'r, g, b' warm/colored glow
-   * @param {number} [config.tintAlpha=0.18] - Strength of colored glow
-   * @param {number} [config.flicker=0] - Flicker amplitude in pixels
-   */
   addLight(config) {
+    const colorInt = parseRgbOrColor(config.color, config.tint);
     const light = {
       x: config.x ?? 0,
       y: config.y ?? 0,
       target: config.target ?? null,
       offsetX: config.offsetX ?? 0,
       offsetY: config.offsetY ?? 0,
-      radius: config.radius ?? 80,
+      radius: config.radius ?? 120,
       intensity: config.intensity ?? 1.0,
+      color: colorInt,
       tint: config.tint ?? null,
       tintAlpha: config.tintAlpha ?? 0.16,
       flicker: config.flicker ?? 0,
       phase: Math.random() * Math.PI * 2,
-      enabled: true
+      enabled: true,
+      phaserLight: null
     };
+
+    if (this.isWebGL && this.lights.length < MAX_LIGHT2D_LIGHTS - 1) {
+      light.phaserLight = this.scene.lights.addLight(
+        light.x,
+        light.y,
+        light.radius,
+        light.color,
+        light.intensity
+      );
+    }
+
     this.lights.push(light);
     return light;
   }
@@ -69,21 +120,26 @@ export class LightingSystem {
   removeLight(light) {
     const idx = this.lights.indexOf(light);
     if (idx !== -1) {
+      if (light.phaserLight && this.isWebGL) {
+        this.scene.lights.removeLight(light.phaserLight);
+        light.phaserLight = null;
+      }
       this.lights.splice(idx, 1);
     }
   }
 
-  /**
-   * Briefly illuminates the night scene (used by lightning skills & Raijin).
-   */
+  setAmbient(colorInt) {
+    this.baseAmbientColor = colorInt;
+    if (this.isWebGL) {
+      this.scene.lights.setAmbientColor(colorInt);
+    }
+  }
+
   flashLightning(strength = 0.75, rgb = '150, 235, 255') {
     this.flashBoost = Math.min(1, Math.max(this.flashBoost, strength));
     this.flashColor = rgb;
   }
 
-  /**
-   * Smoothly fades the night darkness into warm dawn light.
-   */
   transitionToDawn(durationMs = 3500) {
     this.scene.tweens.add({
       targets: this,
@@ -94,19 +150,79 @@ export class LightingSystem {
   }
 
   update(time, delta) {
-    if (!this.canvasTex) return;
-
     if (this.flashBoost > 0) {
       this.flashBoost = Math.max(0, this.flashBoost - (delta / 1000) * 3.8);
     }
 
+    if (this.isWebGL) {
+      this.updateWebGL(time);
+    } else {
+      this.updateCanvasFallback(time);
+    }
+  }
+
+  updateWebGL(time) {
+    // Interpolate ambient between night -> dawn, plus lightning flash spike
+    const nightCol = Phaser.Display.Color.IntegerToColor(this.baseAmbientColor);
+    const dawnCol = Phaser.Display.Color.IntegerToColor(AMBIENT.DAWN);
+    let r = Phaser.Math.Linear(nightCol.red, dawnCol.red, this.dawnProgress);
+    let g = Phaser.Math.Linear(nightCol.green, dawnCol.green, this.dawnProgress);
+    let b = Phaser.Math.Linear(nightCol.blue, dawnCol.blue, this.dawnProgress);
+
+    if (this.flashBoost > 0.01) {
+      r = Phaser.Math.Linear(r, 225, this.flashBoost);
+      g = Phaser.Math.Linear(g, 248, this.flashBoost);
+      b = Phaser.Math.Linear(b, 255, this.flashBoost);
+    }
+
+    this.scene.lights.setAmbientColor(
+      Phaser.Display.Color.GetColor(Math.round(r), Math.round(g), Math.round(b))
+    );
+
+    if (this.skyFlashLight) {
+      this.skyFlashLight.intensity = this.flashBoost * 2.8;
+    }
+
+    for (let i = 0; i < this.lights.length; i += 1) {
+      const l = this.lights[i];
+      if (!l.phaserLight) continue;
+
+      const lx = (l.target ? l.target.x : l.x) + l.offsetX;
+      const ly = (l.target ? l.target.y : l.y) + l.offsetY;
+      l.phaserLight.setPosition(lx, ly);
+
+      if (!l.enabled) {
+        l.phaserLight.setIntensity(0);
+        continue;
+      }
+
+      let radius = l.radius;
+      let intensity = l.intensity;
+
+      if (l.flicker > 0) {
+        // 2 sines + slight noise: radius +/-8%, intensity +/-15%
+        const wave = Math.sin(time * 0.009 + l.phase) * 0.65 + Math.cos(time * 0.023 + l.phase * 1.7) * 0.35;
+        const noise = (Math.random() - 0.5) * 0.2;
+        radius = Math.max(8, l.radius * (1 + (wave + noise) * 0.08));
+        intensity = Math.max(0, l.intensity * (1 + (wave + noise) * 0.15));
+      }
+
+      l.phaserLight.setRadius(radius);
+      l.phaserLight.setIntensity(intensity);
+      if (l.tint) {
+        l.phaserLight.setColor(parseRgbOrColor(l.color, l.tint));
+      }
+    }
+  }
+
+  updateCanvasFallback(time) {
+    if (!this.canvasTex) return;
     const ctx = this.canvasTex.context;
     const w = this.worldWidth;
     const h = this.worldHeight;
 
     ctx.clearRect(0, 0, w, h);
 
-    // 1. Night darkness base (fades away during lightning flashes or dawn)
     const nightAlpha = Math.max(
       0,
       this.baseAlpha * (1 - this.dawnProgress) * (1 - this.flashBoost * 0.82)
@@ -117,7 +233,6 @@ export class LightingSystem {
       ctx.fillStyle = `rgba(5, 7, 19, ${nightAlpha.toFixed(3)})`;
       ctx.fillRect(0, 0, w, h);
 
-      // 2. Punch soft radial light cutouts out of the darkness
       ctx.globalCompositeOperation = 'destination-out';
       for (let i = 0; i < this.lights.length; i += 1) {
         const l = this.lights[i];
@@ -125,19 +240,16 @@ export class LightingSystem {
 
         const lx = (l.target ? l.target.x : l.x) + l.offsetX;
         const ly = (l.target ? l.target.y : l.y) + l.offsetY;
-        const wobble =
-          l.flicker > 0
-            ? Math.sin(time * 0.009 + l.phase) * l.flicker +
-              Math.cos(time * 0.023 + l.phase * 1.7) * (l.flicker * 0.55)
-            : 0;
-        const r = Math.max(8, l.radius + wobble);
+        const wobble = l.flicker > 0
+          ? Math.sin(time * 0.009 + l.phase) * l.flicker + Math.cos(time * 0.023 + l.phase * 1.7) * (l.flicker * 0.55)
+          : 0;
+        const r = Math.max(8, l.radius * 0.68 + wobble);
 
-        ctx.globalAlpha = Math.min(1, l.intensity);
+        ctx.globalAlpha = Math.min(1, l.intensity * 0.65);
         ctx.drawImage(this.maskSource, lx - r, ly - r, r * 2, r * 2);
       }
     }
 
-    // 3. Additive warm/colored atmospheric glow (campfire warmth, moonlight, lightning tint)
     ctx.globalCompositeOperation = 'lighter';
     for (let i = 0; i < this.lights.length; i += 1) {
       const l = this.lights[i];
@@ -145,8 +257,7 @@ export class LightingSystem {
 
       const lx = (l.target ? l.target.x : l.x) + l.offsetX;
       const ly = (l.target ? l.target.y : l.y) + l.offsetY;
-      const wobble = l.flicker > 0 ? Math.sin(time * 0.011 + l.phase) * l.flicker : 0;
-      const r = Math.max(8, (l.radius + wobble) * 0.92);
+      const r = Math.max(8, l.radius * 0.62);
 
       const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, r);
       const alpha = l.tintAlpha * (1 - this.dawnProgress * 0.6);
@@ -159,21 +270,9 @@ export class LightingSystem {
       ctx.fillRect(lx - r, ly - r, r * 2, r * 2);
     }
 
-    // 4. Lightning flash screen tint
     if (this.flashBoost > 0.01) {
       ctx.globalAlpha = 1;
       ctx.fillStyle = `rgba(${this.flashColor}, ${(this.flashBoost * 0.24).toFixed(3)})`;
-      ctx.fillRect(0, 0, w, h);
-    }
-
-    // 5. Warm golden-rose sunrise wash when dawn breaks
-    if (this.dawnProgress > 0.01) {
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = 1;
-      const dawnGrad = ctx.createLinearGradient(0, 0, 0, h);
-      dawnGrad.addColorStop(0, `rgba(255, 176, 108, ${(this.dawnProgress * 0.28).toFixed(3)})`);
-      dawnGrad.addColorStop(1, `rgba(255, 220, 155, ${(this.dawnProgress * 0.12).toFixed(3)})`);
-      ctx.fillStyle = dawnGrad;
       ctx.fillRect(0, 0, w, h);
     }
 
